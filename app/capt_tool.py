@@ -597,23 +597,43 @@ def same_tender(r, rows=None):
             and len(k) >= 4]
 
 
+SUBJ_NOISE = re.compile(r"\([^)]*(الجهاز|قرار|اجتماع|ممارس|اعيد|أعيد)[^)]*\)")
+ORG_KEYS = [("كهرب", "electric", "كهرباء"), ("صحه", "health", "صحة"), ("اشغال", "public works", "أشغال"), ("تربيه", "education", "تربية"),
+            ("داخليه", "interior", "داخلية"), ("دفاع", "defen", "دفاع"), ("بلديه", "municipal", "بلدية"), ("طيران", "aviation", "طيران"),
+            ("موانئ", "port", "موانئ"), ("مواصلات", "communication", "مواصلات"), ("حرس", "guard", "حرس"), ("نفط", "oil", "نفط"),
+            ("اوقاف", "awqaf", "أوقاف"), ("رعايه سكنيه", "housing", "إسكان"), ("جامعه", "university", "جامعة"), ("تطبيقي", "paaet", "تطبيقي")]
+
+
+def org_key(o):
+    t = norm(o or "")
+    for ar, en, k in ORG_KEYS:
+        if ar in t or en in t:
+            return k
+    return " ".join(t.split()[:2])
+
+
 def similar_history(r, limit=12):
-    """earlier awards with a similar subject (price history for the same kind of work)"""
+    """earlier awards of the same kind of work (price history): the same agency's contracts first, newest first"""
     rows = read_excel_rows()
     idf = idf_table(rows)
-    qs = list(dict.fromkeys(stems(r["subject"])))
+    qs = list(dict.fromkeys(stems(SUBJ_NOISE.sub(" ", r["subject"]))))
     wsum = sum(idf.get(s, 8.0) for s in qs) or 1.0
     k = re.sub(r"\s", "", norm(r["tno"]))
+    ok_ = org_key(r.get("org"))
+    rare = sorted(qs, key=lambda s: idf.get(s, 8.0), reverse=True)[:2]     # the work itself must be there
     out = []
     for x in rows:
         if re.sub(r"\s", "", norm(x["tno"])) == k:
             continue
         hay = set(stems(x["subject"]))
+        if not any(s in hay for s in rare):
+            continue
         sc = sum(idf.get(s, 8.0) for s in qs if s in hay) / wsum
-        if sc >= 0.55:
-            out.append((sc, x["date"], x))
-    out.sort(key=lambda t: (round(t[0], 1), t[1]), reverse=True)
-    return [dict(x, score=round(s, 2)) for s, _d, x in out[:limit]]
+        same = bool(ok_) and org_key(x["org"]) == ok_
+        if sc >= (0.45 if same else 0.55):
+            out.append((same, sc, x["date"], x))
+    out.sort(key=lambda t: (t[0] and t[1] >= 0.45, round(t[1], 1) if not t[0] else 0, t[2]), reverse=True)
+    return [dict(x, score=round(s, 2), same_org=same) for same, s, _d, x in out[:limit]]
 
 
 # ----------------------------------------------------------------- search: minutes

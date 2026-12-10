@@ -724,9 +724,25 @@ function openTender(k){const t=P&&P.tenders.find(x=>x.k===k);if(!t)return;
 function openMail(e){showSheet('إيميل',`<div style="font-weight:700;font-size:15px">${esc(e.s)}</div><div class="m" style="margin-bottom:8px"><span>${esc(e.f)}</span><span>${esc(e.d.replace('T',' '))}</span>${e.a?`<span>📎 ${esc(e.a)}</span>`:''}</div><div class="mail">${esc(e.b)}</div><p class="note">ملف الإكسيل المرفق بيتفتح من برنامج الكمبيوتر.</p>`)}
 
 // ---------------------------------------------------------------- details
-function similarAwards(subject,skipRow){const set=new Set(toks(subject));if(!set.size)return[];
-  return A.filter(a=>a.r!==skipRow).map(a=>{const t=tokset(a,o=>o.s);let g=0;for(const x of set)if(t.has(x))g++;return [g/set.size,a]}).filter(x=>x[0]>=.55).sort((x,y)=>(Math.round(y[0]*10)-Math.round(x[0]*10))||y[1].d.localeCompare(x[1].d)).slice(0,10).map(x=>x[1])}
+// earlier awards of the same kind of work: rare words weigh more, the "(عن طريق الجهاز - قرار ..)" tail is left out,
+// the same agency's contracts come first, newest first
+const SUBJ_NOISE=/\([^)]*(الجهاز|قرار|اجتماع|ممارس|اعيد|أعيد)[^)]*\)/g;
+const ORG_KEYS=[['كهرب','electric'],['صحه','health'],['اشغال','public works'],['تربيه','education'],['داخليه','interior'],['دفاع','defen'],['بلديه','municipal'],['طيران','aviation'],
+  ['موانئ','port'],['مواصلات','communication'],['حرس','guard'],['نفط','oil'],['اوقاف','awqaf'],['رعايه سكنيه','housing'],['جامعه','university'],['تطبيقي','paaet']];
+const orgKey=o=>{const t=norm(o||'');for(const [ar,en] of ORG_KEYS)if(t.includes(ar)||t.includes(en))return ar;return t.split(' ').slice(0,2).join(' ')};
+let AIDF=null;
+function awIdf(){if(AIDF&&AIDF.n===A.length)return AIDF;const df=new Map();A.forEach(a=>tokset(a,o=>o.s).forEach(w=>df.set(w,(df.get(w)||0)+1)));
+  AIDF={n:A.length,w:w=>Math.log((A.length+1)/((df.get(w)||0)+.5))};return AIDF}
+function similarAwards(subject,skipRow,org){const qs=[...new Set(toks(String(subject||'').replace(SUBJ_NOISE,' ')))];if(!qs.length)return{same:[],other:[]};
+  const I=awIdf(),wsum=qs.reduce((s,w)=>s+I.w(w),0)||1,ok=org?orgKey(org):'';const same=[],other=[];
+  const rare=[...qs].sort((x,y)=>I.w(y)-I.w(x)).slice(0,2);        // the work itself (batteries, chargers..) must be there
+  for(const a of A){if(a.r===skipRow)continue;const t=tokset(a,o=>o.s);if(!rare.some(w=>t.has(w)))continue;let g=0;for(const w of qs)if(t.has(w))g+=I.w(w);const sc=g/wsum;
+    if(ok&&orgKey(a.o)===ok){if(sc>=.45)same.push([sc,a])}else if(sc>=.55)other.push([sc,a])}
+  same.sort((x,y)=>y[1].d.localeCompare(x[1].d));other.sort((x,y)=>(Math.round(y[0]*10)-Math.round(x[0]*10))||y[1].d.localeCompare(x[1].d));
+  return {same:same.slice(0,10).map(x=>x[1]),other:other.slice(0,6).map(x=>x[1])}}
 function awTable(list){return list.length?`<table><tr><th>التاريخ</th><th>الجهة</th><th>الفائز</th><th>القيمة</th></tr>${list.map(a=>`<tr><td>${dmy(a.d)}</td><td>${esc(a.o)}</td><td class="${US.test(a.w)?'fz':''}">${esc((a.w||'').slice(0,60))}</td><td>${esc(a.v)}</td></tr>`).join('')}</table>`:''}
+function awTablePrev(list){return `<table><tr><th>التاريخ</th><th>الرقم والموضوع</th><th>الفائز</th><th>القيمة</th></tr>${list.map(a=>`<tr data-awr="${a.r}" style="cursor:pointer"><td>${dmy(a.d)}</td><td><span class="tno">${esc(a.n)}</span><br>${esc((a.s||'').slice(0,70))}</td><td class="${US.test(a.w)?'fz':''}">${esc((a.w||'').slice(0,50))}</td><td class="money">${esc(a.v)}</td></tr>`).join('')}</table>`}
+document.addEventListener('click',e=>{const t=e.target.closest&&e.target.closest('tr[data-awr]');if(t){e.preventDefault();openAward(+t.dataset.awr)}});
 function showSheet(title,html){$('#stitle').textContent=title;$('#sbody').innerHTML=html;if($('#sheet').style.display!=='block'){history.pushState({sheet:1},'')}$('#sheet').style.display='block';$('#sheet').scrollTop=0}
 function closeSheet(){$('#sheet').style.display='none'}
 $('#back').onclick=()=>history.back();window.addEventListener('popstate',closeSheet);
@@ -749,7 +765,10 @@ function openItem(i){const r=D.find(x=>x.i===i);if(!r)return;
   if(r.chg.length)h+=`<h3>التغييرات اللي اترصدت</h3><table><tr><th>الوقت</th><th>البند</th><th>كان</th><th>بقى</th></tr>${r.chg.map(c=>`<tr><td>${esc(c[0].replace('T',' '))}</td><td>${esc(c[1])}</td><td>${esc(c[2])}</td><td><b>${esc(c[3])}</b></td></tr>`).join('')}</table>`;
   if(r.ev.length)h+=`<h3>كل اللي اتنشر عنها</h3>`+r.ev.map(e=>`<div class="ev"><b>${dmy(e[0])} · ${esc(e[1])} · ${esc(e[2])}</b><div>${esc(e[3])}${e[4]?' '+pgLink(e[4],e[3]+' '+e[2],'المصدر ↗'):''}</div></div>`).join('');
 
-  if(r.c==='KW'){const sim=similarAwards(r.s,-1);if(sim.length)h+=`<h3>ترسيات قديمة لمناقصات شبيهة (مش المناقصة دي - للمقارنة في التسعير)</h3>`+awTable(sim)}
+  if(r.c==='KW'){const sim=similarAwards(r.s,-1,r.o);
+    if(sim.same.length)h+=`<h3>📜 العقود السابقة لنفس الشغل في ${esc(r.o.split(' ').slice(0,3).join(' '))}</h3><p class="note">مين خدها وبكام - دوس على أي سطر للتفاصيل</p>`+awTablePrev(sim.same);
+    if(sim.other.length)h+=`<h3>ترسيات شبيهة في جهات تانية (للمقارنة في التسعير)</h3>`+awTablePrev(sim.other);
+    if(!sim.same.length&&!sim.other.length)h+=`<p class="note">مفيش ترسيات قديمة شبيهة في سجل الجهاز من 2006</p>`}
   const nw=N.filter(n=>n.c===r.c).map(n=>[score(r.s,tokset(n,o=>o.t),''),n]).filter(x=>x[0]>=.5).sort((a,b)=>b[0]-a[0]).slice(0,6);
   if(nw.length)h+=`<h3>أخبار قريبة</h3>`+nw.map(([s,n])=>`<div class="ev"><b>${dmy(n.d)} · ${esc(n.src)}</b><div><a href="${esc(n.u)}" target="_blank" rel="noopener">${esc(n.t)}</a></div></div>`).join('');
   const pm=(ME&&ME.perms)||[];
@@ -772,7 +791,9 @@ function openAward(row){const a=A.find(x=>x.r===row);if(!a)return;const m=MEET[a
   <p class="note">صفحات المحاضر متعلّمة وملف PDF الكامل بيتعمل من برنامج الترسيات على الكمبيوتر.</p>`;
   const same=A.filter(x=>x.r!==a.r&&norm(x.n).replace(/\s/g,'')===norm(a.n).replace(/\s/g,'')&&norm(a.n).length>=4);
   if(same.length)h+=`<h3>صفوف تانية لنفس الرقم</h3>`+awTable(same);
-  const sim=similarAwards(a.s,a.r);if(sim.length)h+=`<h3>ترسيات قديمة لمناقصات شبيهة (مش المناقصة دي - للمقارنة في التسعير)</h3>`+awTable(sim);
+  const sim=similarAwards(a.s,a.r,a.o);
+  if(sim.same.length)h+=`<h3>📜 العقود السابقة لنفس الشغل في نفس الجهة</h3>`+awTablePrev(sim.same);
+  if(sim.other.length)h+=`<h3>ترسيات شبيهة في جهات تانية (للمقارنة في التسعير)</h3>`+awTablePrev(sim.other);
   showSheet('ترسية',h)}
 document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>{document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x===b));tab=b.dataset.t;shown=150;
   openTabMarks(tab);badges();
