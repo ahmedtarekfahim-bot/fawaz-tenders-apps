@@ -370,11 +370,19 @@ function toks(s){return (norm(s).match(/[a-z0-9]+|[ء-ي]+/g)||[]).filter(w=>w.l
 function digits(s){return norm(s).match(/\d+/g)||[]}
 function tokset(o,f){if(!o._t)o._t=new Set(toks(f(o)));return o._t}
 function score(q,set,numsField){
-  const qt=toks(q).filter(t=>!/^\d+$/.test(t)),qd=digits(q);let sc=0;
+  // exactly what was typed: every word has to be found (a word still being typed matches the start of a word);
+  // only a search read from a photo (SCANQ) may be loose
+  const qt=toks(q).filter(t=>!/^\d+$/.test(t)),qd=digits(q);let sc=1;
   const fuzzy=SCANQ&&q===SCANQ;
-  if(qt.length){let g=0;for(const t of qt){if(set.has(t))g+=1;else{let best=0;if(t.length>=4){for(const h of set){if(h.length>=4&&(h.startsWith(t)||t.startsWith(h))){best=.6;break}}}
-    if(!best&&fuzzy&&t.length>=3){for(const h of set){if(Math.abs(h.length-t.length)<=2&&near(t,h)>=.7){best=.8;break}}}g+=best}}sc=g/qt.length;if(fuzzy&&sc>=.3)sc=Math.max(sc,.4)}
-  if(qd.length){const nd=digits(numsField);const ok=qd.every(x=>nd.includes(x));sc=qt.length?.65*sc+.35*(ok?1:0):(ok?1:0)}
+  if(qt.length){let g=0,miss=0;
+    for(const t of qt){let best=set.has(t)?1:0;
+      if(!best)for(const h of set){if(h.startsWith(t)){best=.85;break}}
+      if(!best&&t.length>=4)for(const h of set){if(h.length>=4&&t.startsWith(h)){best=.7;break}}
+      if(!best&&fuzzy&&t.length>=3)for(const h of set){if(Math.abs(h.length-t.length)<=2&&near(t,h)>=.7){best=.6;break}}
+      if(!best)miss++;g+=best}
+    if(miss&&!(fuzzy&&miss<qt.length))return 0;
+    sc=g/qt.length}
+  if(qd.length){const nd=digits(numsField);if(!qd.every(x=>nd.some(d=>d===x||d.startsWith(x))))return 0}
   return sc}
 function near(a,b){const m=a.length,n=b.length;let prev=Array.from({length:n+1},(_,j)=>j);
   for(let i=1;i<=m;i++){const cur=[i];for(let j=1;j<=n;j++)cur[j]=Math.min(prev[j]+1,cur[j-1]+1,prev[j-1]+(a[i-1]===b[j-1]?0:1));prev=cur}
@@ -412,7 +420,8 @@ const IDB={db:null,async open(){if(this.db)return this.db;this.db=await new Prom
   async get(k){const db=await this.open();return new Promise(ok=>{const r=db.transaction('kv').objectStore('kv').get(k);r.onsuccess=()=>ok(r.result);r.onerror=()=>ok(undefined)})},
   async set(k,v){const db=await this.open();return new Promise(ok=>{const t=db.transaction('kv','readwrite');t.objectStore('kv').put(v,k);t.oncomplete=()=>ok()})},
   async clear(){const db=await this.open();return new Promise(ok=>{const t=db.transaction('kv','readwrite');t.objectStore('kv').clear();t.oncomplete=()=>ok()})}};
-let ACC=null,LOGIN_U='',NT=null,pinged=false,ME=null,MP={};
+let ACC=null,LOGIN_U='',NT=null,pinged=false,ME=null,MP={},LOADBAD=[];
+document.addEventListener('click',e=>{if(e.target&&e.target.id==='reload1'){e.preventDefault();$('#list').innerHTML='<div class="empty">⏳ بيحمّل الداتا...</div>';META={};load(false)}});
 async function uid(u){const h=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('fawaz:'+u));return [...new Uint8Array(h)].map(b=>b.toString(16).padStart(2,'0')).join('').slice(0,20)}
 const expiredMsg=d=>`اشتراكك انتهى يوم ${dmy(d)} - تواصل مع الأدمن للتجديد`;
 const getJ=async n=>{const r=await fetch('data/'+n+'?t='+Date.now(),{cache:'no-store'});if(!r.ok)throw new Error(n+' '+r.status);return r.json()};
@@ -501,7 +510,13 @@ async function load(silent){
   if(silent&&META.updated===meta.updated&&META._w===sig)return;
   const open=async name=>mine[name]?aesOpen(await unwrap(ACC.key,mine[name]),await getJ(name+'.enc')):null;
   try{const names=Object.keys(mine).filter(n=>n!=='private');
-    const got=Object.fromEntries(await Promise.all(names.map(async n=>[n,await open(n)])));
+    // each part on its own, 3 tries: one slow / broken download must never leave the whole app empty
+    const got={},bad=[],wrongKey=[];
+    await Promise.all(names.map(async n=>{for(let t=0;t<3;t++){try{got[n]=await open(n);return}
+      catch(e){if(t===2){(/OperationError|decrypt/i.test(String(e))?wrongKey:bad).push(n);return}await new Promise(r=>setTimeout(r,1500*(t+1)))}}}));
+    if(names.length&&wrongKey.length===names.length)throw new Error('OperationError');      // nothing opens: the password changed
+    LOADBAD=bad.concat(wrongKey);
+    if(LOADBAD.length){toast(`${LOADBAD.length} جزء من الداتا ما اتحمّلش - هيعيد المحاولة لوحده`,6000);clearTimeout(load._retry);load._retry=setTimeout(()=>{if(ACC)load(false)},20000)}
     D=[].concat(...['KW','SA','AE'].map(c=>got['directory_'+c]||[]));
     N=[].concat(...['KW','SA','AE'].map(c=>got['news_'+c]||[]),got.news_co||[]);
     A=got.awards||[];A.forEach((a,i)=>a.r=i);MEET=got.meetings||{};MP=got.minutes||{};PRJ=got.projects||null;RTN=got.routines||null;
@@ -651,7 +666,7 @@ function renderHome(){
     if(nw.length)h+=`<div class="panel"><h4>آخر الأخبار <a href="#" data-go="news">الكل</a></h4>${nw.map(n=>`<div class="mini"><div class="t"><a href="${esc(n.u)}" target="_blank" rel="noopener" style="color:inherit;text-decoration:none">${esc(n.t)}</a></div><div class="m"><span>${dmy(n.d)}</span><span>${esc(n.src)}</span></div></div>`).join('')}</div>`}
   if(pm.includes('awards')&&aw30.length){const la=[...aw30].sort((x,y)=>y.d.localeCompare(x.d)).slice(0,4);
     h+=`<div class="panel"><h4>آخر ترسيات الجهاز المركزي <a href="#" data-go="awards">الكل</a></h4>${la.map(a=>`<div class="mini" data-r="${a.r}"><div class="t">${esc(a.s)}</div><div class="m"><span>${dmy(a.d)}</span><span class="${US.test(a.w)?'fz':''}">${esc((a.w||'بنود').slice(0,50))}</span><span class="money">${esc(a.v)}</span></div></div>`).join('')}</div>`}
-  if(!T.length)h+='<div class="empty">مفيش أجزاء متاحة لحسابك - تواصل مع الأدمن</div>';
+  if(!T.length)h+=LOADBAD.length||!D.length&&ME&&(ME.perms||[]).length?'<div class="empty">الداتا ما اتحمّلتش كلها (النت ضعيف أو التحديث كان شغال) <button class="big" id="reload1">🔄 حمّل تاني</button></div>':'<div class="empty">مفيش أجزاء متاحة لحسابك - تواصل مع الأدمن</div>';
   $('#list').innerHTML=h;
   document.querySelectorAll('[data-tile]').forEach(b=>b.onclick=()=>T[+b.dataset.tile][3]());
   document.querySelectorAll('.mini[data-i]').forEach(c=>c.onclick=()=>openItem(+c.dataset.i));
@@ -908,10 +923,8 @@ function didYouMean(q){const ws=toks(q);if(!ws.length)return [];const V=vocab(),
   return opts}
 let ASIS='',CORR=null;
 function dymBar(q,n){let h='';
-  if(CORR&&CORR.to===q){h=`<div class="dym">✍ صححت «<b>${esc(CORR.from)}</b>» لـ «<b>${esc(q)}</b>» · <a href="#" data-asis="${esc(CORR.from)}">دوّر بـ «${esc(CORR.from)}» زي ما هي</a></div>`}
-  else if(q!==ASIS){const o=didYouMean(q);
-    if(o.length){if(!dymBar.busy){dymBar.busy=1;setTimeout(()=>{CORR={from:q,to:o[0]};$('#q').value=o[0];render();dymBar.busy=0},10)}
-      return `<div class="dym">✍ بصحّح لـ «${esc(o[0])}»...</div>`}}
+  if(!n){const o=didYouMean(q);
+    if(o.length)h=`<div class="dym">✍ مفيش نتايج لـ «${esc(q)}». تقصد: ${o.map(x=>`<a href="#" data-dym="${esc(x)}">${esc(x)}</a>`).join('')}</div>`}
   const pm=(ME&&ME.perms)||[];
   if(pm.includes('companies')&&q.length>=3){const qk=coKey(q),cs=[];coIndex().forEach(g=>{const k=coKey(g.name);if(qk&&(k.includes(qk)||qk.split(' ').every(w=>k.includes(w))))cs.push(g)});
     cs.sort((a,b)=>b.n-a.n);if(cs.length)h+=`<div class="dym">🏢 شركات بالاسم ده: ${cs.slice(0,6).map((g,i)=>`<a href="#" data-copm="${esc(g.name)}">${esc(g.name)} (${g.n})</a>`).join('')}</div>`}

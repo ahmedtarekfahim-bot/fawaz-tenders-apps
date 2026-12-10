@@ -982,9 +982,9 @@ async function didYouMean(q,n){if(!q||q===SCANQ)return;await new Promise(r=>setT
     b.querySelectorAll('[data-dym]').forEach(a=>a.onclick=e=>{e.preventDefault();ASIS=a.dataset.dym;$('#q').value=a.dataset.dym;search()})}
   else if(q!==ASIS){let r;try{r=await get('/api/suggest?q='+encodeURIComponent(q))}catch(e){r=null}
     if(r&&r.suggestions&&r.suggestions.length&&q===$('#q').value.trim()){
-      if(r.sure||!n){CORRECTED={from:q,to:r.suggestions[0],alts:r.suggestions};$('#q').value=r.suggestions[0];return search()}
+      if(n)return;                               // results found: the search stays exactly as typed
       const bar=document.createElement('div');bar.className='dym';
-      bar.innerHTML=`<span>✍ تقصد:</span>${r.suggestions.map(x=>`<a href="#" data-dym="${esc(x)}">${esc(x)}</a>`).join('')}`;
+      bar.innerHTML=`<span>✍ مفيش نتايج. تقصد:</span>${r.suggestions.map(x=>`<a href="#" data-dym="${esc(x)}">${esc(x)}</a>`).join('')}`;
       $('#results').prepend(bar);bar.querySelectorAll('[data-dym]').forEach(a=>a.onclick=e=>{e.preventDefault();$('#q').value=a.dataset.dym;search()})}}
   // the words look like a company: offer the names to choose from
   if(can('companies')&&q.length>=3){let cs=[];try{cs=(await get('/api/companies?q='+encodeURIComponent(q))).filter(c=>c.score>=0.85).slice(0,6)}catch(e){}
